@@ -1,13 +1,11 @@
-"""Read a shopping receipt photo into expense lines via Gemini on the Emergent LLM key."""
-
+"""Read a shopping receipt photo into expense lines via Google Gemini API."""
+import base64
 import json
 import os
 import re
-import uuid
 
-from emergentintegrations.llm.chat import ImageContent, LlmChat, StreamDone, TextDelta, UserMessage
-
-from lib.ai_quality import MODEL
+from google import genai
+from google.genai import types
 
 SYSTEM = """Kamu membaca foto struk/nota belanja (bisa cetak atau tulisan tangan) untuk warung ayam goreng di Indonesia.
 Ambil setiap barang sebagai satu baris dengan HARGA AKHIR baris itu (jumlah x harga satuan) dalam Rupiah, angka bulat tanpa titik.
@@ -35,15 +33,23 @@ def parse(text: str) -> dict:
         nama = str(it.get("nama") or "").strip()[:60]
         if nama and n:
             items.append({"nama": nama, "jumlah": round(n)})
-    return {"toko": str(d.get("toko") or "").strip()[:60], "total": _num(d.get("total")), "items": items[:40]}
+    return {
+        "toko": str(d.get("toko") or "").strip()[:60],
+        "total": _num(d.get("total")),
+        "items": items[:40],
+    }
 
 
 async def read_receipt(photo_b64: str) -> dict:
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"struk-{uuid.uuid4()}", system_message=SYSTEM).with_model(*MODEL)
-    text = ""
-    async for ev in chat.stream_message(UserMessage(text="Baca struk ini.", file_contents=[ImageContent(image_base64=photo_b64)])):
-        if isinstance(ev, TextDelta):
-            text += ev.content
-        elif isinstance(ev, StreamDone):
-            break
-    return parse(text)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    raw_b64 = photo_b64.split(",", 1)[1] if "," in photo_b64 else photo_b64
+    image_bytes = base64.b64decode(raw_b64)
+    response = await client.aio.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+            "Baca struk ini.",
+        ],
+        config=types.GenerateContentConfig(system_instruction=SYSTEM),
+    )
+    return parse(response.text or "")
